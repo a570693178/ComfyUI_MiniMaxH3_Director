@@ -674,6 +674,7 @@ def register_routes() -> bool:
     _register_route(routes, "GET", "/minimax/director/download_pack", minimax_download_pack)
     _register_route(routes, "POST", "/minimax/director/import_pack", minimax_import_pack)
     from .lora_previews import (
+        minimax_lora_detail,
         minimax_lora_names,
         minimax_lora_preview,
         minimax_lora_previews,
@@ -683,6 +684,7 @@ def register_routes() -> bool:
     _register_route(routes, "GET", "/minimax/director/lora_previews", minimax_lora_previews)
     _register_route(routes, "GET", "/minimax/director/lora_preview", minimax_lora_preview)
     _register_route(routes, "GET", "/minimax/director/lora_names", minimax_lora_names)
+    _register_route(routes, "GET", "/minimax/director/lora_detail", minimax_lora_detail)
     # 12 万+ LoRA 环境：启动即后台预热 names/catalog 缓存（数分钟后就绪）。
     prewarm_lora_caches()
     _ROUTES_REGISTERED = True

@@ -18,53 +18,105 @@ export const MAX_SEGMENT_LORAS = 8;
 const MIN_STRENGTH = -10;
 const MAX_STRENGTH = 10;
 
-let _loraNamesPromise = null;
-let _loraInfoPromise = null;
+let _namesPromise = null;
+let _infoData = {};
+let _infoFetched = false;
+let _infoBuilding = false;
+let _infoTimer = 0;
 let _openPicker = null;
 const LORA_ROW_TYPE = "application/x-mmx-lora-row";
 let _loraDrag = null;
 
-/** LoRA filenames. The plugin's own `/minimax/director/lora_names` route serves
- * the full, untruncated list; the stock LoraLoader combo the backend list gets
- * capped by the white-screen guard, so it is only a fallback when the route fails. */
-export function loraNames() {
-    if (!_loraNamesPromise) {
-        _loraNamesPromise = api
-            .fetchApi("/minimax/director/lora_names", { signal: AbortSignal.timeout(20000) })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((j) => (Array.isArray(j?.names) && j.names.length ? j.names : null))
-            .then((names) => {
-                if (names) return names;
-                return api
-                    .fetchApi("/object_info/LoraLoader")
-                    .then((r) => r.json())
-                    .then((j) => {
-                        const opts = j?.LoraLoader?.input?.required?.lora_name?.[0];
-                        return Array.isArray(opts) ? opts : [];
-                    });
-            })
-            .catch(() => []);
+async function _fetchJson(path, timeout = 20000) {
+    try {
+        const r = await api.fetchApi(path, { signal: AbortSignal.timeout(timeout) });
+        return r.ok ? await r.json() : null;
+    } catch {
+        return null;
     }
-    return _loraNamesPromise;
 }
 
-/** `{name: {preview, triggers, base, title, tags}}` from director/lora_previews.py. */
-export function loraInfo() {
-    if (!_loraInfoPromise) {
-        _loraInfoPromise = api
-            .fetchApi("/minimax/director/lora_previews", { signal: AbortSignal.timeout(20000) })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((j) => {
-                if (j?.catalog && typeof j.catalog === "object") return j.catalog;
-                const out = {};
-                for (const [name, preview] of Object.entries(j?.previews || {})) {
-                    out[name] = { preview, triggers: [], tags: [] };
-                }
-                return out;
-            })
-            .catch(() => ({}));
+/** LoRA filenames. The plugin's own `/minimax/director/lora_names` route serves
+ * the full, untruncated list; the stock LoraLoader combo the backend list gets
+ * capped by the white-screen guard, so it is only a fallback when the route
+ * fails. While the backend is still building (cold start) it polls briefly
+ * before falling back. */
+export function loraNames() {
+    if (!_namesPromise) _namesPromise = _loadNames();
+    return _namesPromise;
+}
+
+async function _loadNames() {
+    const deadline = Date.now() + 90000;
+    for (;;) {
+        const j = await _fetchJson("/minimax/director/lora_names");
+        if (Array.isArray(j?.names) && j.names.length) return j.names;
+        if (!j?.building || Date.now() > deadline) break;
+        await new Promise((r) => setTimeout(r, 4000));
     }
-    return _loraInfoPromise;
+    const j = await _fetchJson("/object_info/LoraLoader");
+    const opts = j?.LoraLoader?.input?.required?.lora_name?.[0];
+    return Array.isArray(opts) ? opts : [];
+}
+
+/** Wire format from director/lora_previews.py: compact arrays
+ * `[preview|0, triggers|0, base|0, title|0, tags|0]` where preview is
+ * `[kindCode, mtime]` (0 = image, 1 = video). Kept short: the catalog for a
+ * 125k LoRA library is several MB of JSON. */
+function _expandEntry(raw) {
+    if (!Array.isArray(raw)) return raw && typeof raw === "object" ? raw : {};
+    return {
+        preview: Array.isArray(raw[0]) ? { kind: raw[0][0] === 1 ? "video" : "image", v: raw[0][1] } : null,
+        triggers: Array.isArray(raw[1]) ? raw[1] : [],
+        base: raw[2] || null,
+        title: raw[3] || null,
+        tags: Array.isArray(raw[4]) ? raw[4] : [],
+    };
+}
+
+/** One catalog fetch; returns the expanded `{name: {preview, triggers, ...}}`. */
+async function fetchInfoOnce() {
+    const j = await _fetchJson("/minimax/director/lora_previews", 30000);
+    if (j?.catalog && typeof j.catalog === "object") {
+        const out = {};
+        for (const [name, raw] of Object.entries(j.catalog)) out[name] = _expandEntry(raw);
+        _infoData = out;
+        _infoBuilding = !!j.building;
+    } else {
+        _infoBuilding = false;
+    }
+    return _infoData;
+}
+
+/** While the backend index is still building, poll for progressive results. */
+function scheduleInfoPoll() {
+    clearTimeout(_infoTimer);
+    if (!_infoBuilding) return;
+    _infoTimer = setTimeout(async () => {
+        try {
+            await fetchInfoOnce();
+        } catch {}
+        scheduleInfoPoll();
+    }, 4000);
+}
+
+/** On-demand detail for one LoRA (backend lazily reads the safetensors header
+ * for trigger words when Lora-Manager's metadata sidecar is absent). */
+async function fetchDetailTriggers(name) {
+    const j = await _fetchJson(`/minimax/director/lora_detail?name=${encodeURIComponent(name)}`, 8000);
+    return j?.entry ? _expandEntry(j.entry) : {};
+}
+
+/** `{name: {preview, triggers, base, title, tags}}` from director/lora_previews.py.
+ * Resolves immediately with whatever is loaded and keeps polling in the
+ * background while the backend index builds (never caches an empty
+ * `building: true` response forever like the old promise cache did). */
+export function loraInfo() {
+    if (!_infoFetched) {
+        _infoFetched = true;
+        fetchInfoOnce().then(scheduleInfoPoll).catch(() => (_infoFetched = false));
+    }
+    return Promise.resolve(_infoData);
 }
 
 /** `{name: {kind, v}}` for LoRAs that have a preview file. */
@@ -78,13 +130,16 @@ export function loraPreviews() {
 
 /** Drop the cached lists so a newly copied LoRA or preview shows up without a reload. */
 export function refreshLoraNames() {
-    _loraNamesPromise = null;
-    _loraInfoPromise = null;
+    _namesPromise = null;
+    void fetchInfoOnce().then(scheduleInfoPoll).catch(() => {});
     return loraNames();
 }
 
 function loraCatalog() {
-    return Promise.all([loraNames(), loraInfo()]).then(([names, info]) => ({ names, info }));
+    // Cold start: loraInfo() resolves with whatever is cached; when it is still
+    // empty (first fetch in flight) fetch one catalog before opening the gallery.
+    const info = loraInfo().then((d) => (Object.keys(d).length ? d : fetchInfoOnce().then(scheduleInfoPoll)));
+    return Promise.all([loraNames(), info]).then(([names, i]) => ({ names, info: i }));
 }
 
 /** Re-read the LoRA list, previews and trigger words (new files show up without a reload). */
@@ -407,6 +462,20 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
         focused = it;
         for (const { it: other, tile } of tiles) tile.classList.toggle("is-focus", other === it);
         detail.querySelectorAll("video").forEach((v) => v.pause());
+        // On-demand trigger words: LoRAs without a Lora-Manager metadata sidecar
+        // only reveal them once this fetch reads their safetensors header.
+        if (!it.meta.triggers?.length && !it.meta.__detail && it.meta.preview) {
+            it.meta.__detail = fetchDetailTriggers(it.name)
+                .then((meta) => {
+                    Object.assign(it.meta, meta);
+                    if (_infoData[it.name]) Object.assign(_infoData[it.name], meta);
+                    if (focused === it) {
+                        focused = null;
+                        showDetail(it);
+                    }
+                })
+                .catch(() => {});
+        }
 
         const media = makeThumb(it.name, it.meta, "mmx-lora-thumb-xl");
         const video = media.querySelector("video");
