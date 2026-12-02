@@ -395,28 +395,12 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
     const folderBar = document.createElement("div");
     folderBar.className = "mmx-lora-folders";
     folderBar.hidden = folders.length < 2;
+    // 文件夹很多时用左侧常驻树形栏（treeSide）；少时用顶部 chip。
+    let treeSide = null;
     if (folders.length > 24) {
-        // 12 万+ LoRA 库有几百个文件夹：树形下拉按 "/" 层级折叠，选中父级即包含全部子级。
-        const treeWrap = document.createElement("div");
-        treeWrap.className = "mmx-lora-tree-wrap";
-        const treeBtn = document.createElement("button");
-        treeBtn.type = "button";
-        treeBtn.className = "mmx-lora-folder-btn";
-        treeBtn.textContent = t("panel.allFolders");
-        const treePanel = document.createElement("div");
-        treePanel.className = "mmx-lora-tree";
-        treePanel.hidden = true;
-        const setTreeOpen = (open) => {
-            treePanel.hidden = !open;
-            treeBtn.classList.toggle("is-open", open);
-        };
-        treeBtn.onclick = () => setTreeOpen(treePanel.hidden);
-        const onDocPointer = (e) => {
-            if (!treeWrap.contains(e.target)) setTreeOpen(false);
-        };
-        document.addEventListener("pointerdown", onDocPointer, true);
-        const treeCleanup = () => document.removeEventListener("pointerdown", onDocPointer, true);
-        cleanups.push(treeCleanup);
+        folderBar.hidden = true;
+        treeSide = document.createElement("div");
+        treeSide.className = "mmx-lora-tree-side";
 
         const loraCount = {};
         for (const it of items) loraCount[it.folder] = (loraCount[it.folder] || 0) + 1;
@@ -437,7 +421,7 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
                 const full = prefix ? `${prefix}/${name}` : name;
                 const row = document.createElement("div");
                 row.className = "mmx-lora-tree-row";
-                row.style.paddingLeft = `${8 + depth * 16}px`;
+                row.style.paddingLeft = `${8 + depth * 14}px`;
                 const caret = document.createElement("span");
                 caret.className = "mmx-lora-tree-caret";
                 const label = document.createElement("span");
@@ -453,7 +437,7 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
                     caret.textContent = "▸";
                     const kidsEl = document.createElement("div");
                     kidsEl.className = "mmx-lora-tree-kids";
-                    // 顶层默认展开，更深层级折叠。
+                    // 默认只展开根目录（第一层），其余折叠。
                     kidsEl.hidden = depth !== 0;
                     caret.classList.toggle("is-exp", !kidsEl.hidden);
                     caret.onclick = (e) => {
@@ -472,34 +456,19 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
         const allRow = document.createElement("div");
         allRow.className = "mmx-lora-tree-row is-sel";
         allRow.textContent = t("panel.allFolders");
-        allRow.onclick = () => {
-            folder = "";
-            treeBtn.textContent = t("panel.allFolders");
-            for (const row of rowsByPath.values()) row.classList.remove("is-sel");
-            allRow.classList.add("is-sel");
-            apply();
-            setTreeOpen(false);
+        allRow.onclick = () => pickFolder("");
+        treeSide.append(allRow);
+        renderTree(treeSide, root, "", 0);
+        treeSide.onclick = (e) => {
+            const row = e.target.closest(".mmx-lora-tree-row");
+            if (row === allRow) return; // allRow 有自己的 handler
+            for (const [path, r] of rowsByPath) if (r === row) return pickFolder(path);
         };
-        treePanel.append(allRow);
-        renderTree(treePanel, root, "", 0);
-        treeWrap.append(treeBtn, treePanel);
-        folderBar.appendChild(treeWrap);
-        const pickRow = (full) => {
+        const pickFolder = (full) => {
             folder = full;
-            const label = full.split("/").pop();
-            treeBtn.textContent = label;
-            treeBtn.title = full;
-            allRow.classList.remove("is-sel");
+            allRow.classList.toggle("is-sel", full === "");
             for (const [path, row] of rowsByPath) row.classList.toggle("is-sel", path === full);
             apply();
-            setTreeOpen(false);
-        };
-        treePanel.onclick = (e) => {
-            const row = e.target.closest(".mmx-lora-tree-row");
-            if (row === allRow) return; // allRow has its own handler
-            if (row) {
-                for (const [path, r] of rowsByPath) if (r === row) return pickRow(path);
-            }
         };
     } else {
         const folderChips = [];
@@ -521,6 +490,8 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
 
     const body = document.createElement("div");
     body.className = "mmx-lora-picker-body";
+    const mainArea = document.createElement("div");
+    mainArea.className = "mmx-lora-picker-main";
     const gridWrap = document.createElement("div");
     gridWrap.className = "mmx-lora-picker-gridwrap";
     const grid = document.createElement("div");
@@ -532,7 +503,9 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
     gridWrap.append(grid, empty);
     const detail = document.createElement("div");
     detail.className = "mmx-lora-detail";
-    body.append(gridWrap, detail);
+    mainArea.append(gridWrap, detail);
+    if (treeSide) body.append(treeSide);
+    body.append(mainArea);
     dialog.append(head, folderBar, body);
 
     const close = () => {
@@ -847,7 +820,7 @@ export function ensureSegmentLoraStyles() {
 
 .mmx-lora-overlay { position:fixed; inset:0; z-index:10050; display:flex; align-items:center; justify-content:center;
     background:rgba(4,6,5,.62); backdrop-filter:blur(4px); animation:mmx-fade .16s ease-out; }
-.mmx-lora-picker { width:min(1000px, 96vw); height:min(660px, 90vh); display:grid; grid-template-rows:auto auto minmax(0, 1fr);
+.mmx-lora-picker { width:min(1000px, 96vw); height:min(660px, 90vh); display:flex; flex-direction:column;
     background:linear-gradient(180deg, #151515, #0c0c0c); border:1px solid #2c2c2c; border-radius:14px; overflow:hidden;
     box-shadow:0 24px 60px rgba(0,0,0,.65), 0 0 0 1px rgba(79,255,143,.07); color:#eee; font-size:11px;
     animation:mmx-pop .2s cubic-bezier(.2,.9,.3,1.15); }
@@ -868,35 +841,27 @@ export function ensureSegmentLoraStyles() {
     padding:3px 10px; font-size:10px; cursor:pointer; white-space:nowrap; font-family:inherit; transition:all .15s; }
 .mmx-lora-folder:hover { border-color:#4fff8f; color:#fff; }
 .mmx-lora-folder.is-on { background:#4fff8f; border-color:#4fff8f; color:#062b14; font-weight:700; }
-.mmx-lora-folder-select { background:#191919; border:1px solid #2e2e2e; color:#bbb; border-radius:6px;
-    padding:4px 8px; font-size:11px; font-family:inherit; cursor:pointer; max-width:520px; outline:none; }
-.mmx-lora-folder-select:hover, .mmx-lora-folder-select:focus { border-color:#4fff8f; color:#eee; }
-/* ---- 树形文件夹下拉 ---- */
-.mmx-lora-tree-wrap { position:relative; flex:1 1 100%; }
-.mmx-lora-folder-btn { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%;
-    background:#191919; border:1px solid #2e2e2e; color:#bbb; border-radius:6px; padding:5px 10px;
-    font:inherit; font-size:13px; cursor:pointer; text-align:left; }
-.mmx-lora-folder-btn::after { content:"▾"; color:#777; font-size:11px; flex:0 0 auto; }
-.mmx-lora-folder-btn.is-open { border-color:#4fff8f; color:#eee; }
-.mmx-lora-folder-btn:hover { border-color:#4fff8f; color:#eee; }
-.mmx-lora-folder-btn span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.mmx-lora-tree { position:absolute; top:calc(100% + 4px); left:0; right:0; max-height:340px; overflow:auto;
-    background:#191919; border:1px solid #2e2e2e; border-radius:6px; z-index:30; padding:4px 0;
-    box-shadow:0 8px 24px rgba(0,0,0,.5); }
-.mmx-lora-tree::-webkit-scrollbar { width:8px; }
-.mmx-lora-tree::-webkit-scrollbar-thumb { background:#333; border-radius:4px; }
+/* ---- 左侧树形文件夹栏 ---- */
+.mmx-lora-tree-side { flex:0 0 200px; width:200px; min-width:0; overflow-y:auto; padding:6px 0;
+    background:#131313; border-right:1px solid #222; }
+.mmx-lora-tree-side, .mmx-lora-tree-side * { scrollbar-width:thin; scrollbar-color:#3a3a3a transparent; }
+.mmx-lora-tree-side::-webkit-scrollbar { width:8px; }
+.mmx-lora-tree-side::-webkit-scrollbar-thumb { background:#333; border-radius:4px; }
 .mmx-lora-tree-row { display:flex; align-items:center; gap:4px; padding:4px 8px; cursor:pointer;
     color:#bbb; font-size:12px; white-space:nowrap; user-select:none; }
 .mmx-lora-tree-row:hover { background:#262626; color:#fff; }
-.mmx-lora-tree-row.is-sel { color:#4fff8f; font-weight:700; }
-.mmx-lora-tree-caret { flex:0 0 14px; width:14px; text-align:center; color:#777; font-size:10px;
+.mmx-lora-tree-row.is-sel { color:#4fff8f; font-weight:700; background:rgba(79,255,143,.08); }
+.mmx-lora-tree-caret { flex:0 0 13px; width:13px; text-align:center; color:#777; font-size:10px;
     cursor:pointer; transition:transform .12s; }
 .mmx-lora-tree-caret.is-exp { transform:rotate(90deg); }
 .mmx-lora-tree-caret.is-leaf { visibility:hidden; }
 .mmx-lora-tree-label { overflow:hidden; text-overflow:ellipsis; }
-.mmx-lora-tree-count { margin-left:auto; padding-left:10px; color:#666; font-size:11px; font-weight:400; }
+.mmx-lora-tree-count { margin-left:auto; padding-left:8px; color:#666; font-size:10px; font-weight:400;
+    font-variant-numeric:tabular-nums; }
 .mmx-lora-tree-kids[hidden] { display:none; }
-.mmx-lora-picker-body { display:grid; grid-template-columns:minmax(0, 1fr) 300px; min-height:0; border-top:1px solid #222; }
+.mmx-lora-picker-body { display:flex; flex:1 1 auto; min-height:0; border-top:1px solid #222; }
+.mmx-lora-picker-main { flex:1 1 auto; min-width:0; min-height:0; display:grid;
+    grid-template-columns:minmax(0, 1fr) 300px; }
 .mmx-lora-picker-gridwrap { min-height:0; overflow-y:auto; padding:12px 14px; }
 .mmx-lora-picker-gridwrap, .mmx-lora-detail { scrollbar-width:thin; scrollbar-color:#3a3a3a transparent; }
 .mmx-lora-picker-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(128px, 1fr)); gap:10px; }
@@ -949,7 +914,8 @@ export function ensureSegmentLoraStyles() {
 .mmx-lora-picker-empty { padding:40px 16px; color:#777; text-align:center; font-size:12px; }
 .mmx-lora-picker-empty[hidden] { display:none; }
 @media (max-width: 760px) {
-    .mmx-lora-picker-body { grid-template-columns:minmax(0, 1fr); }
+    .mmx-lora-tree-side { flex-basis:150px; width:150px; }
+    .mmx-lora-picker-main { grid-template-columns:minmax(0, 1fr); }
     .mmx-lora-detail { display:none; }
 }
 .mmx-lora-flash { position:fixed; z-index:10060; transform:translate(-50%, -100%); background:#4fff8f; color:#062b14;
