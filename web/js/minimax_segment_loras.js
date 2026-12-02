@@ -30,7 +30,7 @@ let _loraDrag = null;
 export function loraNames() {
     if (!_loraNamesPromise) {
         _loraNamesPromise = api
-            .fetchApi("/minimax/director/lora_names")
+            .fetchApi("/minimax/director/lora_names", { signal: AbortSignal.timeout(20000) })
             .then((r) => (r.ok ? r.json() : null))
             .then((j) => (Array.isArray(j?.names) && j.names.length ? j.names : null))
             .then((names) => {
@@ -52,7 +52,7 @@ export function loraNames() {
 export function loraInfo() {
     if (!_loraInfoPromise) {
         _loraInfoPromise = api
-            .fetchApi("/minimax/director/lora_previews")
+            .fetchApi("/minimax/director/lora_previews", { signal: AbortSignal.timeout(20000) })
             .then((r) => (r.ok ? r.json() : null))
             .then((j) => {
                 if (j?.catalog && typeof j.catalog === "object") return j.catalog;
@@ -339,20 +339,37 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
     const folderBar = document.createElement("div");
     folderBar.className = "mmx-lora-folders";
     folderBar.hidden = folders.length < 2;
-    const folderChips = [];
-    for (const [value, label] of [["", t("panel.allFolders")], ...folders.map((f) => [f, f || "/"])]) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "mmx-lora-folder";
-        if (value === "") chip.classList.add("is-on");
-        chip.textContent = label;
-        chip.onclick = () => {
-            folder = value;
-            for (const c of folderChips) c.classList.toggle("is-on", c === chip);
+    if (folders.length > 24) {
+        // 12 万+ LoRA 库可能有几百个文件夹：改用下拉，避免一次渲染几百个 chip。
+        const sel = document.createElement("select");
+        sel.className = "mmx-lora-folder-select";
+        for (const [value, label] of [["", t("panel.allFolders")], ...folders.map((f) => [f, f || "/"])]) {
+            const opt = document.createElement("option");
+            opt.value = value;
+            opt.textContent = label;
+            sel.appendChild(opt);
+        }
+        sel.onchange = () => {
+            folder = sel.value;
             apply();
         };
-        folderChips.push(chip);
-        folderBar.appendChild(chip);
+        folderBar.appendChild(sel);
+    } else {
+        const folderChips = [];
+        for (const [value, label] of [["", t("panel.allFolders")], ...folders.map((f) => [f, f || "/"])]) {
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "mmx-lora-folder";
+            if (value === "") chip.classList.add("is-on");
+            chip.textContent = label;
+            chip.onclick = () => {
+                folder = value;
+                for (const c of folderChips) c.classList.toggle("is-on", c === chip);
+                apply();
+            };
+            folderChips.push(chip);
+            folderBar.appendChild(chip);
+        }
     }
 
     const body = document.createElement("div");
@@ -457,7 +474,12 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
         detail.replaceChildren(media, name, sub, badges, label, trig, actions);
     };
 
-    tiles = items.map((it, i) => {
+    // 12 万+ LoRA：绝不为全量结果创建 DOM。过滤后的列表只渲染前 RENDER_CHUNK
+    // 条，滚动/键盘导航接近底部时增量续渲染。
+    const RENDER_CHUNK = 200;
+    let visibleItems = items.slice();
+    let shownCount = 0;
+    const renderTile = (it, i) => {
         const tile = document.createElement("button");
         tile.type = "button";
         tile.className = "mmx-lora-tile";
@@ -493,28 +515,43 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
         tile.addEventListener("focus", () => showDetail(it));
         tile.onclick = () => finish(it.name);
         grid.appendChild(tile);
-        return { it, tile };
+        tiles.push({ it, tile });
+    };
+    const renderMore = (n = RENDER_CHUNK) => {
+        const end = Math.min(visibleItems.length, shownCount + n);
+        for (let i = shownCount; i < end; i++) renderTile(visibleItems[i], i);
+        shownCount = end;
+    };
+    gridWrap.addEventListener("scroll", () => {
+        if (
+            shownCount < visibleItems.length &&
+            gridWrap.scrollTop + gridWrap.clientHeight >= gridWrap.scrollHeight - 600
+        ) {
+            renderMore();
+        }
     });
 
-    const visible = () => tiles.filter(({ tile }) => !tile.hidden);
+    // tiles 只含已渲染项（全部可见，无 hidden 机制）。
+    const visible = () => tiles;
+    let searchTimer = 0;
     const apply = () => {
         const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-        let shown = 0;
-        let first = null;
-        for (const { it, tile } of tiles) {
-            const ok = (!folder || it.folder === folder) && words.every((w) => it.hay.includes(w));
-            tile.hidden = !ok;
-            if (ok) {
-                shown += 1;
-                first ||= it;
-            }
-        }
-        count.textContent = `${shown}/${tiles.length}`;
-        empty.hidden = shown > 0;
-        const focusedTile = tiles.find((x) => x.it === focused)?.tile;
-        if (!focusedTile || focusedTile.hidden) showDetail(first);
+        visibleItems = items.filter(
+            (it) => (!folder || it.folder === folder) && words.every((w) => it.hay.includes(w))
+        );
+        for (const { tile } of tiles) tile.remove();
+        tiles = [];
+        shownCount = 0;
+        focused = null;
+        renderMore();
+        count.textContent = `${visibleItems.length}/${items.length}`;
+        empty.hidden = visibleItems.length > 0;
+        showDetail(visibleItems[0]);
     };
-    search.addEventListener("input", apply);
+    search.addEventListener("input", () => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(apply, 140);
+    });
     closeBtn.onclick = close;
 
     const columns = () => {
@@ -524,10 +561,19 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
         return Math.max(1, vis.filter(({ tile }) => tile.offsetTop === top0).length);
     };
     const move = (delta) => {
-        const vis = visible();
+        if (!visibleItems.length) return;
+        let vis = visible();
         if (!vis.length) return;
         const at = vis.findIndex(({ it }) => it === focused);
-        const next = vis[at < 0 ? 0 : Math.max(0, Math.min(vis.length - 1, at + delta))];
+        let idx = at < 0 ? 0 : Math.max(0, Math.min(vis.length - 1, at + delta));
+        // 导航接近已渲染末尾时续渲染，保证可达全部结果。
+        if (idx >= vis.length - 3 && shownCount < visibleItems.length) {
+            renderMore();
+            vis = visible();
+            idx = Math.max(0, Math.min(vis.length - 1, (at < 0 ? -1 : at) + delta));
+        }
+        const next = vis[idx];
+        if (!next) return;
         next.tile.focus();
         next.tile.scrollIntoView({ block: "nearest" });
     };
@@ -546,8 +592,7 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
             close();
         } else if (e.key === "Enter" && e.target === search) {
             e.preventDefault();
-            const focusedTile = tiles.find((x) => x.it === focused)?.tile;
-            const pick = focusedTile && !focusedTile.hidden ? focused : visible()[0]?.it;
+            const pick = focused || visible()[0]?.it;
             if (pick) finish(pick.name);
         } else if (e.key === "ArrowDown" && e.target === search) {
             e.preventDefault();
@@ -657,6 +702,9 @@ export function ensureSegmentLoraStyles() {
     padding:3px 10px; font-size:10px; cursor:pointer; white-space:nowrap; font-family:inherit; transition:all .15s; }
 .mmx-lora-folder:hover { border-color:#4fff8f; color:#fff; }
 .mmx-lora-folder.is-on { background:#4fff8f; border-color:#4fff8f; color:#062b14; font-weight:700; }
+.mmx-lora-folder-select { background:#191919; border:1px solid #2e2e2e; color:#bbb; border-radius:6px;
+    padding:4px 8px; font-size:11px; font-family:inherit; cursor:pointer; max-width:520px; outline:none; }
+.mmx-lora-folder-select:hover, .mmx-lora-folder-select:focus { border-color:#4fff8f; color:#eee; }
 .mmx-lora-picker-body { display:grid; grid-template-columns:minmax(0, 1fr) 300px; min-height:0; border-top:1px solid #222; }
 .mmx-lora-picker-gridwrap { min-height:0; overflow-y:auto; padding:12px 14px; }
 .mmx-lora-picker-gridwrap, .mmx-lora-detail { scrollbar-width:thin; scrollbar-color:#3a3a3a transparent; }
