@@ -177,10 +177,20 @@ def _lora_info(name: str, lora_path: str) -> dict:
     return info
 
 
+def full_lora_names() -> list[str]:
+    """全部 LoRA 文件名的未截断列表。
+
+    核心补丁把 get_filename_list() 截断到 LORA_LIST_CAP（20 条）以防 11 万
+    LoRA 撑爆 object_info 白屏；本插件自己取列表必须走未截断的
+    get_filename_list_()（返回 (列表, 目录信息, 耗时) 元组，取 [0]）。
+    """
+    return folder_paths.get_filename_list_("loras")[0]
+
+
 def lora_catalog() -> dict[str, dict]:
     """``{name: {preview, triggers, base, title, tags}}`` for every listed LoRA."""
     out: dict[str, dict] = {}
-    for name in folder_paths.get_filename_list("loras"):
+    for name in full_lora_names():
         full = folder_paths.get_full_path("loras", name)
         if not full or not os.path.isfile(full):
             continue
@@ -199,7 +209,7 @@ def list_lora_previews() -> dict[str, dict]:
 def find_lora_preview(name: str) -> str | None:
     """Preview file for a LoRA name ComfyUI lists, or None."""
     name = str(name or "")
-    if not name or name not in folder_paths.get_filename_list("loras"):
+    if not name or name not in full_lora_names():
         return None
     full = folder_paths.get_full_path("loras", name)
     if not full or not os.path.isfile(full):
@@ -215,6 +225,19 @@ async def minimax_lora_previews(request):
     except Exception as exc:
         log.warning("MiniMax H3 Director LoRA catalog failed: %s", exc)
         return web.json_response({"previews": {}, "catalog": {}, "error": str(exc)}, status=500)
+
+
+async def minimax_lora_names(request):
+    """提供全量 LoRA 文件名列表，供前端 loraNames() 使用。
+
+    前端原从 /object_info/LoraLoader 取 combo 列表，但核心补丁会截断该列表，
+    导致 Director 的 LoRA 选择器只见几十个文件；本路由返回未截断全量。
+    """
+    try:
+        return web.json_response({"names": full_lora_names()})
+    except Exception as exc:
+        log.warning("MiniMax H3 Director LoRA list failed: %s", exc)
+        return web.json_response({"names": [], "error": str(exc)}, status=500)
 
 
 async def minimax_lora_preview(request):

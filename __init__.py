@@ -21,7 +21,8 @@ from .nodes.director_groups import (
 )
 
 NODE_CLASS_MAPPINGS = {
-    "MiniMaxH3Director": MiniMaxH3Director,
+    # 整合包补丁：主名 "MiniMaxH3Director" 让位 DaSiWa 官方 Director 包，
+    # 本 runner 只保留旧别名 ComfyMiniMaxH3Director（前端 JS 双名兼容）。
     "MiniMaxH3DirectorRefine": MiniMaxH3DirectorRefine,
     "MiniMaxH3DirectorSelfLift": MiniMaxH3DirectorSelfLift,
     "MiniMaxH3DirectorSemanticBridge": MiniMaxH3DirectorSemanticBridge,
@@ -39,7 +40,6 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "MiniMaxH3Director": "MiniMaxH3Director",
     "MiniMaxH3DirectorRefine": "MiniMax H3 Director Refine",
     "MiniMaxH3DirectorSelfLift": "MiniMax H3 Director SelfLift",
     "MiniMaxH3DirectorSemanticBridge": "MiniMax H3 Director Semantic Bridge",

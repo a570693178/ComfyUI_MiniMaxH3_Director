@@ -24,15 +24,24 @@ let _openPicker = null;
 const LORA_ROW_TYPE = "application/x-mmx-lora-row";
 let _loraDrag = null;
 
-/** LoRA filenames, taken from the stock LoraLoader combo so no extra route is needed. */
+/** LoRA filenames. The plugin's own `/minimax/director/lora_names` route serves
+ * the full, untruncated list; the stock LoraLoader combo the backend list gets
+ * capped by the white-screen guard, so it is only a fallback when the route fails. */
 export function loraNames() {
     if (!_loraNamesPromise) {
         _loraNamesPromise = api
-            .fetchApi("/object_info/LoraLoader")
-            .then((r) => r.json())
-            .then((j) => {
-                const opts = j?.LoraLoader?.input?.required?.lora_name?.[0];
-                return Array.isArray(opts) ? opts : [];
+            .fetchApi("/minimax/director/lora_names")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((j) => (Array.isArray(j?.names) && j.names.length ? j.names : null))
+            .then((names) => {
+                if (names) return names;
+                return api
+                    .fetchApi("/object_info/LoraLoader")
+                    .then((r) => r.json())
+                    .then((j) => {
+                        const opts = j?.LoraLoader?.input?.required?.lora_name?.[0];
+                        return Array.isArray(opts) ? opts : [];
+                    });
             })
             .catch(() => []);
     }
