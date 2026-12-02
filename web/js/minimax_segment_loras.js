@@ -389,26 +389,118 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
         return { name, ...splitLoraName(name), meta, hay };
     });
 
+    const cleanups = [];
     let folder = "";
     const folders = [...new Set(items.map((it) => it.folder))].sort((a, b) => a.localeCompare(b));
     const folderBar = document.createElement("div");
     folderBar.className = "mmx-lora-folders";
     folderBar.hidden = folders.length < 2;
     if (folders.length > 24) {
-        // 12 万+ LoRA 库可能有几百个文件夹：改用下拉，避免一次渲染几百个 chip。
-        const sel = document.createElement("select");
-        sel.className = "mmx-lora-folder-select";
-        for (const [value, label] of [["", t("panel.allFolders")], ...folders.map((f) => [f, f || "/"])]) {
-            const opt = document.createElement("option");
-            opt.value = value;
-            opt.textContent = label;
-            sel.appendChild(opt);
-        }
-        sel.onchange = () => {
-            folder = sel.value;
-            apply();
+        // 12 万+ LoRA 库有几百个文件夹：树形下拉按 "/" 层级折叠，选中父级即包含全部子级。
+        const treeWrap = document.createElement("div");
+        treeWrap.className = "mmx-lora-tree-wrap";
+        const treeBtn = document.createElement("button");
+        treeBtn.type = "button";
+        treeBtn.className = "mmx-lora-folder-btn";
+        treeBtn.textContent = t("panel.allFolders");
+        const treePanel = document.createElement("div");
+        treePanel.className = "mmx-lora-tree";
+        treePanel.hidden = true;
+        const setTreeOpen = (open) => {
+            treePanel.hidden = !open;
+            treeBtn.classList.toggle("is-open", open);
         };
-        folderBar.appendChild(sel);
+        treeBtn.onclick = () => setTreeOpen(treePanel.hidden);
+        const onDocPointer = (e) => {
+            if (!treeWrap.contains(e.target)) setTreeOpen(false);
+        };
+        document.addEventListener("pointerdown", onDocPointer, true);
+        const treeCleanup = () => document.removeEventListener("pointerdown", onDocPointer, true);
+        cleanups.push(treeCleanup);
+
+        const loraCount = {};
+        for (const it of items) loraCount[it.folder] = (loraCount[it.folder] || 0) + 1;
+        const root = { children: new Map() };
+        for (const f of folders) {
+            const parts = f.split("/");
+            let node = root;
+            for (const p of parts) {
+                if (!node.children.has(p)) node.children.set(p, { children: new Map(), count: 0 });
+                node = node.children.get(p);
+                node.count += loraCount[f];
+            }
+        }
+
+        const rowsByPath = new Map();
+        const renderTree = (parentEl, node, prefix, depth) => {
+            for (const [name, child] of [...node.children.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+                const full = prefix ? `${prefix}/${name}` : name;
+                const row = document.createElement("div");
+                row.className = "mmx-lora-tree-row";
+                row.style.paddingLeft = `${8 + depth * 16}px`;
+                const caret = document.createElement("span");
+                caret.className = "mmx-lora-tree-caret";
+                const label = document.createElement("span");
+                label.className = "mmx-lora-tree-label";
+                label.textContent = name;
+                label.title = full;
+                const cnt = document.createElement("span");
+                cnt.className = "mmx-lora-tree-count";
+                cnt.textContent = child.count;
+                row.append(caret, label, cnt);
+                rowsByPath.set(full, row);
+                if (child.children.size) {
+                    caret.textContent = "▸";
+                    const kidsEl = document.createElement("div");
+                    kidsEl.className = "mmx-lora-tree-kids";
+                    // 顶层默认展开，更深层级折叠。
+                    kidsEl.hidden = depth !== 0;
+                    caret.classList.toggle("is-exp", !kidsEl.hidden);
+                    caret.onclick = (e) => {
+                        e.stopPropagation();
+                        kidsEl.hidden = !kidsEl.hidden;
+                        caret.classList.toggle("is-exp", !kidsEl.hidden);
+                    };
+                    renderTree(kidsEl, child, full, depth + 1);
+                    parentEl.append(row, kidsEl);
+                } else {
+                    caret.classList.add("is-leaf");
+                    parentEl.append(row);
+                }
+            }
+        };
+        const allRow = document.createElement("div");
+        allRow.className = "mmx-lora-tree-row is-sel";
+        allRow.textContent = t("panel.allFolders");
+        allRow.onclick = () => {
+            folder = "";
+            treeBtn.textContent = t("panel.allFolders");
+            for (const row of rowsByPath.values()) row.classList.remove("is-sel");
+            allRow.classList.add("is-sel");
+            apply();
+            setTreeOpen(false);
+        };
+        treePanel.append(allRow);
+        renderTree(treePanel, root, "", 0);
+        treeWrap.append(treeBtn, treePanel);
+        folderBar.appendChild(treeWrap);
+        const pickRow = (full) => {
+            folder = full;
+            const label = full.split("/").pop();
+            treeBtn.textContent = label;
+            treeBtn.title = full;
+            allRow.classList.remove("is-sel");
+            for (const [path, row] of rowsByPath) row.classList.toggle("is-sel", path === full);
+            apply();
+            setTreeOpen(false);
+        };
+        treePanel.onclick = (e) => {
+            const row = e.target.closest(".mmx-lora-tree-row");
+            if (row === allRow) return; // allRow has its own handler
+            if (row) {
+                for (const [path, r] of rowsByPath) if (r === row) return pickRow(path);
+            }
+        };
     } else {
         const folderChips = [];
         for (const [value, label] of [["", t("panel.allFolders")], ...folders.map((f) => [f, f || "/"])]) {
@@ -447,6 +539,11 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
         if (_openPicker !== state) return;
         _openPicker = null;
         overlay.querySelectorAll("video").forEach((v) => v.pause());
+        for (const fn of cleanups.splice(0)) {
+            try {
+                fn();
+            } catch {}
+        }
         overlay.remove();
     };
     state.close = close;
@@ -606,7 +703,7 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
     const apply = () => {
         const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
         visibleItems = items.filter(
-            (it) => (!folder || it.folder === folder) && words.every((w) => it.hay.includes(w))
+            (it) => (!folder || it.folder === folder || it.folder.startsWith(`${folder}/`)) && words.every((w) => it.hay.includes(w))
         );
         for (const { tile } of tiles) tile.remove();
         tiles = [];
@@ -774,6 +871,31 @@ export function ensureSegmentLoraStyles() {
 .mmx-lora-folder-select { background:#191919; border:1px solid #2e2e2e; color:#bbb; border-radius:6px;
     padding:4px 8px; font-size:11px; font-family:inherit; cursor:pointer; max-width:520px; outline:none; }
 .mmx-lora-folder-select:hover, .mmx-lora-folder-select:focus { border-color:#4fff8f; color:#eee; }
+/* ---- 树形文件夹下拉 ---- */
+.mmx-lora-tree-wrap { position:relative; flex:1 1 100%; }
+.mmx-lora-folder-btn { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%;
+    background:#191919; border:1px solid #2e2e2e; color:#bbb; border-radius:6px; padding:5px 10px;
+    font:inherit; font-size:13px; cursor:pointer; text-align:left; }
+.mmx-lora-folder-btn::after { content:"▾"; color:#777; font-size:11px; flex:0 0 auto; }
+.mmx-lora-folder-btn.is-open { border-color:#4fff8f; color:#eee; }
+.mmx-lora-folder-btn:hover { border-color:#4fff8f; color:#eee; }
+.mmx-lora-folder-btn span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mmx-lora-tree { position:absolute; top:calc(100% + 4px); left:0; right:0; max-height:340px; overflow:auto;
+    background:#191919; border:1px solid #2e2e2e; border-radius:6px; z-index:30; padding:4px 0;
+    box-shadow:0 8px 24px rgba(0,0,0,.5); }
+.mmx-lora-tree::-webkit-scrollbar { width:8px; }
+.mmx-lora-tree::-webkit-scrollbar-thumb { background:#333; border-radius:4px; }
+.mmx-lora-tree-row { display:flex; align-items:center; gap:4px; padding:4px 8px; cursor:pointer;
+    color:#bbb; font-size:12px; white-space:nowrap; user-select:none; }
+.mmx-lora-tree-row:hover { background:#262626; color:#fff; }
+.mmx-lora-tree-row.is-sel { color:#4fff8f; font-weight:700; }
+.mmx-lora-tree-caret { flex:0 0 14px; width:14px; text-align:center; color:#777; font-size:10px;
+    cursor:pointer; transition:transform .12s; }
+.mmx-lora-tree-caret.is-exp { transform:rotate(90deg); }
+.mmx-lora-tree-caret.is-leaf { visibility:hidden; }
+.mmx-lora-tree-label { overflow:hidden; text-overflow:ellipsis; }
+.mmx-lora-tree-count { margin-left:auto; padding-left:10px; color:#666; font-size:11px; font-weight:400; }
+.mmx-lora-tree-kids[hidden] { display:none; }
 .mmx-lora-picker-body { display:grid; grid-template-columns:minmax(0, 1fr) 300px; min-height:0; border-top:1px solid #222; }
 .mmx-lora-picker-gridwrap { min-height:0; overflow-y:auto; padding:12px 14px; }
 .mmx-lora-picker-gridwrap, .mmx-lora-detail { scrollbar-width:thin; scrollbar-color:#3a3a3a transparent; }
