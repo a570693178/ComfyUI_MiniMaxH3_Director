@@ -437,9 +437,8 @@ export async function openLoraPicker(anchor, current, onPick, opts = {}) {
                     caret.textContent = "▸";
                     const kidsEl = document.createElement("div");
                     kidsEl.className = "mmx-lora-tree-kids";
-                    // 默认只展开根目录（第一层），其余折叠。
-                    kidsEl.hidden = depth !== 0;
-                    caret.classList.toggle("is-exp", !kidsEl.hidden);
+                    // 默认全部折叠，只看到根目录一层列表（全部文件夹的子级）。
+                    kidsEl.hidden = true;
                     caret.onclick = (e) => {
                         e.stopPropagation();
                         kidsEl.hidden = !kidsEl.hidden;
